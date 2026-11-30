@@ -30,8 +30,6 @@ models:
   - name: instrument_code
     data_type: integer
     description: Financial instrument identifier
-    dimension:
-      type: categorical
     entity:
       name: instrument
       type: foreign
