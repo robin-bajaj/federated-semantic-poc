@@ -227,7 +227,8 @@ jobs:
           # from this PR. dbt's +model+ selector builds upstream seed/model
           # dependencies, the changed model itself, and downstream tests/models.
           # Never skip all validation if only deletions/config changes occurred.
-          mapfile -t SELECTORS < <(python .ci/changed_dbt_models.py | tr ' ' '\\n' | sed '/^$/d')
+          SELECTED_MODELS="$(python .ci/changed_dbt_models.py)"
+          read -r -a SELECTORS <<< "$SELECTED_MODELS" || true
           if [ "${#SELECTORS[@]}" -gt 0 ]; then
             echo "Validating changed model dependency graph: ${SELECTORS[*]}"
             dbt build --profiles-dir .ci --select "${SELECTORS[@]}"
