@@ -205,37 +205,55 @@ jobs:
           dbt debug --profiles-dir .ci --target release --connection
           dbt build --profiles-dir .ci --target release --select +cdo_enterprise_positions
 
-      - name: Commit native team and CDO output to deployment branch
+      - name: Stage all compiled team semantics and generated CDO artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python dbt-project/.ci/publish_compiled_semantics.py \
+            --compiled-root dbt-project \
+            --deployment-root deployment-project
+          mkdir -p deployment-project/artifacts/cdo
+          cp /tmp/current_cdo_catalog.yml deployment-project/artifacts/cdo/position_v1_composition.yml
+
+      - name: Parse exact deployment snapshot before publication
         working-directory: deployment-project
         shell: bash
         run: |
           set -euo pipefail
-          source_dir="../dbt-project/models/semantic_models"
-          target_dir="models/semantic_models"
-          # Generate CDO output even when team_cdo/ does not exist on main.
-          mkdir -p "$target_dir/team_a" "$target_dir/team_c" "$target_dir/team_cdo/generated"
-          cp "$source_dir/team_a/team_a_semantics.yml" "$target_dir/team_a/team_a_semantics.yml"
-          cp "$source_dir/team_c/team_c_semantics.yml" "$target_dir/team_c/team_c_semantics.yml"
-          cp "$source_dir/team_cdo/generated/cdo_enterprise_positions.sql" "$target_dir/team_cdo/generated/cdo_enterprise_positions.sql"
-          cp "$source_dir/team_cdo/generated/cdo_enterprise_positions.yml" "$target_dir/team_cdo/generated/cdo_enterprise_positions.yml"
-          # Persist inspectable semantic composition metadata outside dbt models.
-          # It is generated from the same validated Team A/C inputs as CDO SQL/YAML.
-          mkdir -p artifacts/cdo
-          cp /tmp/current_cdo_catalog.yml artifacts/cdo/position_v1_composition.yml
+          # Deliberately do not compile here: deployment must already contain
+          # native dbt YAML or this check must fail before any Git push.
+          mkdir -p .ci/production-parse
+          cat > .ci/production-parse/profiles.yml <<'PROFILE'
+          default:
+            target: ci
+            outputs:
+              ci:
+                type: postgres
+                host: localhost
+                port: 5432
+                user: ci
+                password: ci
+                dbname: ci
+                schema: ci
+                threads: 1
+          PROFILE
+          if [ -f packages.yml ] || [ -f dependencies.yml ]; then
+            dbt deps --profiles-dir .ci/production-parse
+          fi
+          dbt parse --profiles-dir .ci/production-parse --no-partial-parse
+          test -s target/manifest.json
+          test -s target/semantic_manifest.json
 
+      - name: Commit validated native output to deployment branch
+        working-directory: deployment-project
+        shell: bash
+        run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- \
-            models/semantic_models/team_a/team_a_semantics.yml \
-            models/semantic_models/team_c/team_c_semantics.yml \
-            models/semantic_models/team_cdo/generated/cdo_enterprise_positions.sql \
-            models/semantic_models/team_cdo/generated/cdo_enterprise_positions.yml \
-            artifacts/cdo/position_v1_composition.yml
-
-          # A bootstrap run must push the new branch even if no changes were
-          # needed; this also makes repeat promotions idempotent.
+          git add -A -- models/semantic_models artifacts/cdo/position_v1_composition.yml
           if ! git diff --cached --quiet; then
-            git commit -m "build(cdo): compile Team A/C and compose enterprise Position"
+            git commit -m "build(cdo): compile all team semantics and compose enterprise Position"
           fi
           git push origin HEAD:refs/heads/generated/production
 
