@@ -24,6 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: dbt-project
+          fetch-depth: 0
           persist-credentials: false
 
       # Fetch the separately owned CDO registry, semantic inheritance compiler,
@@ -34,7 +35,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: robin-bajaj/cdo-semantic-governance
-          ref: 5821b6f8a657e97f3f1b774334719c2cdb0b5778 # Reviewed CDO governance commit
+          ref: 63425edc5886c554aa9e07949628b34db3ece1f0 # Reviewed CDO governance commit
           path: cdo-governance
           persist-credentials: false
 
@@ -59,6 +60,9 @@ jobs:
       # regress, before compiling the team's semantic declarations.
       - name: Run CDO governance regression tests
         run: python -m pytest cdo-governance/tests -q
+
+      - name: Verify dynamic model selection regression tests
+        run: python -m pytest dbt-project/tests/test_changed_dbt_models.py -q
 
       # Validate all centrally governed contracts, including counterparty,
       # before compiling either team's inherited Position semantics.
@@ -182,10 +186,12 @@ jobs:
 
       # Native dbt contract enforcement requires a live database. Keep secrets
       # out of source and skip this credentialed step for fork PRs.
-      - name: Build participating Team A/C models with enforced dbt contracts
+      - name: Build all changed dbt models and their dependencies with enforced contracts
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         working-directory: dbt-project
         env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DBT_PG_HOST: ${{ secrets.DBT_PG_HOST }}
           DBT_PG_PORT: ${{ secrets.DBT_PG_PORT }}
           DBT_PG_USER: ${{ secrets.DBT_PG_USER }}
@@ -220,9 +226,16 @@ jobs:
           PROFILE
 
           dbt debug --profiles-dir .ci --connection
-          # Fresh, isolated schema per run; seed the two sources referenced by
-          # Team A/C staging SQL before building their contracted relations.
-          dbt seed --profiles-dir .ci --select team_a_positions team_c_positions
-          # Validate only participating Team A/C physical contracts.
-          # No CDO composition, snapshot or deployment occurs in this workflow.
-          dbt build --profiles-dir .ci --select stg_team_a_positions stg_team_c_positions
+          # Discover every newly authored/changed dbt SQL or semantic model
+          # from this PR. dbt's +model+ selector builds upstream seed/model
+          # dependencies, the changed model itself, and downstream tests/models.
+          # Never skip all validation if only deletions/config changes occurred.
+          SELECTED_MODELS="$(python .ci/changed_dbt_models.py)"
+          read -r -a SELECTORS <<< "$SELECTED_MODELS" || true
+          if [ "${#SELECTORS[@]}" -gt 0 ]; then
+            echo "Validating changed model dependency graph: ${SELECTORS[*]}"
+            dbt build --profiles-dir .ci --select "${SELECTORS[@]}"
+          else
+            echo "No changed model selectors; validating the full dbt project."
+            dbt build --profiles-dir .ci
+          fi
