@@ -61,6 +61,9 @@ jobs:
       - name: Run CDO governance regression tests
         run: python -m pytest cdo-governance/tests -q
 
+      - name: Verify dynamic model selection regression tests
+        run: python -m pytest dbt-project/tests/test_changed_dbt_models.py -q
+
       # Validate all centrally governed contracts, including counterparty,
       # before compiling either team's inherited Position semantics.
       - name: Validate CDO_ALL business registry and concept inheritance
